@@ -16,6 +16,9 @@ jobs:
           sudo apt-get install -y build-essential bc bison flex cpio file rsync unzip wget curl \
             libncurses-dev python3 xorriso grub-pc-bin grub-efi-amd64-bin mtools
 
+      - name: Fix permissions
+        run: grep -rlI '^#!' . --exclude-dir=.git | xargs -r chmod +x
+
       - name: Get Buildroot
         run: make get-buildroot
 
