@@ -1,0 +1,1 @@
+export TERM=linux\nexport PATH=/bin:/sbin:/usr/bin:/usr/sbin\n

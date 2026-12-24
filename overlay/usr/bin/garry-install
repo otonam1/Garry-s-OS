@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+echo "Garry's OS 1.0 installer"
+echo "This prototype installs to a dedicated EMPTY virtual disk."
+echo "Available disks:"
+lsblk -dpno NAME,SIZE,MODEL 2>/dev/null || echo "lsblk unavailable"
+printf "Target disk (example /dev/vda): "
+read TARGET
+case "$TARGET" in /dev/*) ;; *) echo "Invalid target."; exit 1;; esac
+[ -b "$TARGET" ] || { echo "Target is not a block device."; exit 1; }
+echo "WARNING: ALL DATA ON $TARGET WILL BE ERASED."
+printf "Type ERASE to continue: "
+read CONFIRM
+[ "$CONFIRM" = "ERASE" ] || { echo "Cancelled."; exit 1; }
+echo "Installer partitioning is not enabled in this prototype build."
+echo "No disk was modified. Use only a dedicated blank VM disk when this feature is enabled."

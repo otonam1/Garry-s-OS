@@ -1,0 +1,5 @@
+config BR2_PACKAGE_GARRYS_DESKTOP
+	bool "garrys-desktop"
+	depends on BR2_PACKAGE_SDL2
+	help
+	  Minimal SDL2 desktop shell for Garry's OS.

@@ -1,0 +1,18 @@
+GARRYS_DESKTOP_VERSION = 1.0
+GARRYS_DESKTOP_SITE = $(BR2_EXTERNAL_GARRYS_PATH)/../src/desktop
+GARRYS_DESKTOP_SITE_METHOD = local
+GARRYS_DESKTOP_LICENSE = MIT
+GARRYS_DESKTOP_LICENSE_FILES = LICENSE
+GARRYS_DESKTOP_DEPENDENCIES = sdl2
+
+define GARRYS_DESKTOP_BUILD_CMDS
+	$(TARGET_CC) $(TARGET_CFLAGS) $$( $(PKG_CONFIG_HOST_BINARY) --cflags sdl2 ) \
+		-o $(@D)/garrys-desktop $(@D)/main.c \
+		$$( $(PKG_CONFIG_HOST_BINARY) --libs sdl2 ) $(TARGET_LDFLAGS)
+endef
+
+define GARRYS_DESKTOP_INSTALL_TARGET_CMDS
+	$(INSTALL) -D -m 0755 $(@D)/garrys-desktop $(TARGET_DIR)/usr/bin/garrys-desktop
+endef
+
+$(eval $(generic-package))
