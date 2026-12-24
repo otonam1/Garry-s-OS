@@ -1,199 +1,194 @@
-name: Build Garry's OS ISO
+name: Build ISO
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ main, master ]
-    paths:
-      - '.github/workflows/build-iso.yml'
-      - 'src/desktop/**'
-      - 'overlay/**'
-      - 'scripts/**'
-      - 'buildroot/**'
-      - 'external/**'
-
-permissions:
-  contents: read
-
-env:
-  BUILDROOT_VERSION: "2025.02.2"
 
 jobs:
-  build-x86_64-iso:
-    runs-on: ubuntu-latest
+  x86_64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Install host dependencies
+      - name: Install packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential cpio file flex git libelf-dev \
-            libssl-dev mtools patchelf unzip wget xorriso grub-pc-bin \
-            grub-efi-amd64-bin dosfstools pkg-config
+          sudo apt-get install -y build-essential bc bison flex cpio file rsync unzip wget curl \
+            libncurses-dev python3 xorriso grub-pc-bin grub-efi-amd64-bin mtools
 
-      - name: Fix typos in defconfigs
+      - name: Fix permissions
+        run: grep -rlI '^#!' . --exclude-dir=.git | xargs -r chmod +x
+
+      - name: Fix kernel config
         run: |
-          find . -maxdepth 5 -name "*defconfig*" -exec sed -i 's/BR2_PACKAGE_UTILе_LINUX=y/BR2_PACKAGE_UTIL_LINUX=y/g' {} +
-
-      - name: Locate external tree and defconfig
-        id: paths
-        run: |
-          EXT_DIR=$(find . -maxdepth 4 -name "external.desc" -printf '%h\n' | head -n1)
-          DEFCONFIG=$(find . -maxdepth 5 \( -name "*x86_64*defconfig" -o -name "garrys_x86_64_defconfig" \) | head -n1)
-          echo "EXT_DIR=${EXT_DIR:-.}" >> "$GITHUB_OUTPUT"
-          echo "DEFCONFIG=${DEFCONFIG}" >> "$GITHUB_OUTPUT"
-          echo "EXT_DIR=${EXT_DIR:-.}"
-          echo "DEFCONFIG=${DEFCONFIG}"
-
-      - name: Download Buildroot
-        run: |
-          wget -q "https://buildroot.org/downloads/buildroot-${BUILDROOT_VERSION}.tar.xz"
-          tar -xf "buildroot-${BUILDROOT_VERSION}.tar.xz"
-          mv "buildroot-${BUILDROOT_VERSION}" br
-
-      - name: Prepare autostart GUI script in overlay
-        run: |
-          OVERLAY_DIR="overlay"
-          mkdir -p "${OVERLAY_DIR}/etc/init.d" "${OVERLAY_DIR}/usr/local/bin"
-
-          cat <<'EOF' > "${OVERLAY_DIR}/usr/local/bin/start-garrys-desktop"
-          #!/bin/sh
-          export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/0}"
-          mkdir -p "$XDG_RUNTIME_DIR"
-          chmod 0700 "$XDG_RUNTIME_DIR"
-
-          # Пробуем KMS/DRM для запуска SDL2 напрямую без X11, затем fbcon
-          for drv in kmsdrm fbcon; do
-            if SDL_VIDEODRIVER="$drv" /usr/bin/garrys-desktop; then
-              exit 0
-            fi
+          files=$(find . -name '*_defconfig' -not -path './.git/*')
+          test -n "$files"
+          for f in $files; do
+            printf '\nBR2_PACKAGE_HOST_LINUX_HEADERS_CUSTOM_6_12=y\nBR2_LINUX_KERNEL_NEEDS_HOST_LIBELF=y\nBR2_LINUX_KERNEL_NEEDS_HOST_OPENSSL=y\n' >> "$f"
+            echo "patched $f"
           done
 
-          echo "[Garry's OS] SDL2 GUI failed to start, falling back to console." >&2
-          exit 1
-          EOF
-          chmod +x "${OVERLAY_DIR}/usr/local/bin/start-garrys-desktop"
-
-          cat <<'EOF' > "${OVERLAY_DIR}/etc/init.d/S99garrys-desktop"
-          #!/bin/sh
-          case "$1" in
-            start)
-              echo "Starting Garry's OS Desktop..."
-              # Запускаем на vt1, оставляя vt2..vt6 доступными по Alt+F2..F6
-              setsid /usr/local/bin/start-garrys-desktop </dev/tty1 >/dev/tty1 2>&1 &
-              ;;
-            stop)
-              killall garrys-desktop 2>/dev/null || true
-              ;;
-            *)
-              echo "Usage: $0 {start|stop}"
-              exit 1
-              ;;
-          esac
-          EOF
-          chmod +x "${OVERLAY_DIR}/etc/init.d/S99garrys-desktop"
-
-      - name: Configure and build Buildroot (x86_64)
-        env:
-          BR2_DL_DIR: /tmp/br-dl
+      - name: Framebuffer desktop
         run: |
-          mkdir -p "$BR2_DL_DIR"
-          EXT_ABS="$(pwd)/${{ steps.paths.outputs.EXT_DIR }}"
-          make -C br BR2_EXTERNAL="$EXT_ABS" O="$(pwd)/out-x86_64" \
-            "$(basename "${{ steps.paths.outputs.DEFCONFIG }}")" || true
+          cat > src/desktop/main.c <<'CSRC'
+          #include <fcntl.h>
+          #include <linux/fb.h>
+          #include <linux/kd.h>
+          #include <poll.h>
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <sys/ioctl.h>
+          #include <sys/mman.h>
+          #include <termios.h>
+          #include <unistd.h>
 
-          if [ -n "${{ steps.paths.outputs.DEFCONFIG }}" ] && [ -f "${{ steps.paths.outputs.DEFCONFIG }}" ]; then
-            cp "${{ steps.paths.outputs.DEFCONFIG }}" "$(pwd)/out-x86_64/.config"
-            make -C br BR2_EXTERNAL="$EXT_ABS" O="$(pwd)/out-x86_64" olddefconfig
-          fi
+          static uint32_t *back; static uint8_t *screen; static int W, H, pitch;
+          static struct termios cooked;
 
-          # Гарантируем наличие нужных опций для графического вывода и initramfs
-          scripts_cfg="$(pwd)/out-x86_64/.config"
-          grep -q '^BR2_TARGET_ROOTFS_CPIO_GZIP=y' "$scripts_cfg" || echo 'BR2_TARGET_ROOTFS_CPIO_GZIP=y' >> "$scripts_cfg"
-          make -C br BR2_EXTERNAL="$EXT_ABS" O="$(pwd)/out-x86_64" olddefconfig
-          make -C br -j"$(nproc)"
+          static void fill(int x,int y,int w,int h,int r,int g,int b){
+            for(int j=y<0?0:y;j<y+h&&j<H;j++)
+              for(int i=x<0?0:x;i<x+w&&i<W;i++) back[j*W+i]=(r<<16)|(g<<8)|b;
+          }
+          static void text(int x,int y,const char *s,int sc,int r,int g,int b){
+            static const unsigned char gl[37][7]={
+             {14,17,19,21,25,17,14},{4,12,4,4,4,4,14},{14,17,1,2,4,8,31},{30,1,1,14,1,1,30},
+             {2,6,10,18,31,2,2},{31,16,16,30,1,1,30},{6,8,16,30,17,17,14},{31,1,2,4,8,8,8},
+             {14,17,17,14,17,17,14},{14,17,17,15,1,2,12},{14,17,17,31,17,17,17},{30,17,17,30,17,17,30},
+             {14,17,16,16,16,17,14},{28,18,17,17,17,18,28},{31,16,16,30,16,16,31},{31,16,16,30,16,16,16},
+             {14,17,16,23,17,17,15},{17,17,17,31,17,17,17},{14,4,4,4,4,4,14},{7,2,2,2,18,18,12},
+             {17,18,20,24,20,18,17},{16,16,16,16,16,16,31},{17,27,21,21,17,17,17},{17,25,21,19,17,17,17},
+             {14,17,17,17,17,17,14},{30,17,17,30,16,16,16},{14,17,17,17,21,18,13},{30,17,17,30,20,18,17},
+             {15,16,16,14,1,1,30},{31,4,4,4,4,4,4},{17,17,17,17,17,17,14},{17,17,17,17,17,10,4},
+             {17,17,17,21,21,21,10},{17,17,10,4,10,17,17},{17,17,10,4,4,4,4},{31,1,2,4,8,16,31},{0}};
+            for(int i=0;s[i];i++){
+              int c=s[i]; if(c>='a'&&c<='z') c-=32;
+              int n=c>='A'&&c<='Z'?c-'A'+10:c>='0'&&c<='9'?c-'0':36;
+              for(int v=0;v<7;v++) for(int u=0;u<5;u++)
+                if(gl[n][v]&(1<<(4-u))) fill(x+(i*6+u)*sc,y+v*sc,sc,sc,r,g,b);
+            }
+          }
+          static void draw(int mx,int my){
+            fill(0,0,W,H,34,48,62);
+            fill(0,0,W,34,35,44,55);
+            text(18,12,"GARRYS OS",2,235,235,225);
+            text(W-190,12,"DESKTOP 1.0",2,205,205,195);
+            fill(0,H-30,W,30,28,35,44);
+            text(14,H-22,"T TERMINAL   I INSTALL",2,235,235,225);
+            fill(24,62,220,230,44,61,73);
+            fill(24,62,220,30,177,76,45);
+            text(38,72,"GARRY DESKTOP",1,255,255,245);
+            text(44,120,"TERMINAL",2,240,240,225);
+            text(44,220,"INSTALL",2,240,240,225);
+            for(int k=0;k<16;k++){ fill(mx,my+k,k*2/3+2,1,0,0,0); fill(mx+1,my+k,k*2/3,1,255,255,255); }
+            for(int j=0;j<H;j++) memcpy(screen+j*pitch,back+j*W,W*4);
+          }
+          static void graphics(void){
+            struct termios raw=cooked; raw.c_lflag&=~(ICANON|ECHO|ISIG);
+            tcsetattr(0,TCSAFLUSH,&raw); ioctl(0,KDSETMODE,KD_GRAPHICS);
+          }
+          static void run(const char *cmd){
+            ioctl(0,KDSETMODE,KD_TEXT); tcsetattr(0,TCSAFLUSH,&cooked);
+            printf("\033[2J\033[HType exit to return to the desktop\n"); fflush(stdout);
+            system(cmd);
+            graphics();
+          }
+          static void fail(const char *why){
+            printf("Desktop error: %s\n",why); fflush(stdout);
+            execl("/bin/sh","sh",(char*)0); exit(1);
+          }
+          int main(void){
+            struct fb_var_screeninfo v; struct fb_fix_screeninfo f;
+            int fb=-1;
+            for(int i=0;i<50&&(fb=open("/dev/fb0",O_RDWR))<0;i++) usleep(100000);
+            if(fb<0) fail("no /dev/fb0");
+            if(ioctl(fb,FBIOGET_VSCREENINFO,&v)||ioctl(fb,FBIOGET_FSCREENINFO,&f)) fail("fb info");
+            if(v.bits_per_pixel!=32) fail("screen is not 32 bit");
+            W=v.xres; H=v.yres; pitch=f.line_length;
+            screen=mmap(0,f.smem_len,PROT_READ|PROT_WRITE,MAP_SHARED,fb,0);
+            back=malloc((size_t)W*H*4);
+            if(screen==MAP_FAILED||!back) fail("no memory");
+            int mouse=open("/dev/input/mice",O_RDONLY|O_NONBLOCK);
+            tcgetattr(0,&cooked); graphics();
+            int mx=W/2,my=H/2,was=0;
+            for(;;){
+              draw(mx,my);
+              struct pollfd p[2]={{0,POLLIN,0},{mouse,POLLIN,0}};
+              poll(p,2,500);
+              int act=0; unsigned char k, m[3];
+              if((p[0].revents&POLLIN)&&read(0,&k,1)==1){
+                if(k=='t'||k=='T'||k==27) act=1;
+                if(k=='i'||k=='I') act=2;
+              }
+              while(!act&&read(mouse,m,3)==3){
+                mx+=(signed char)m[1]; my-=(signed char)m[2];
+                mx=mx<0?0:mx>=W?W-1:mx; my=my<0?0:my>=H?H-1:my;
+                int down=m[0]&1;
+                if(down&&!was&&mx>=24&&mx<244){
+                  if(my>105&&my<190) act=1;
+                  if(my>205&&my<290) act=2;
+                }
+                was=down;
+              }
+              if(act){
+                run(act==1?"/bin/sh":"garry-install; echo Press Enter; read x");
+                while(read(mouse,m,3)>0){}
+                was=0;
+              }
+            }
+          }
+          CSRC
+          mk=$(find . -name 'garrys-desktop.mk' | head -n1)
+          test -n "$mk"
+          cat > "$mk" <<'MKSRC'
+          GARRYS_DESKTOP_VERSION = 1.0
+          GARRYS_DESKTOP_SITE = $(BR2_EXTERNAL_GARRYS_PATH)/../src/desktop
+          GARRYS_DESKTOP_SITE_METHOD = local
 
-      - name: Build bootable ISO (GRUB + Kernel + initramfs)
+          define GARRYS_DESKTOP_BUILD_CMDS
+          	$(TARGET_CC) $(TARGET_CFLAGS) -o $(@D)/garrys-desktop $(@D)/main.c $(TARGET_LDFLAGS)
+          endef
+
+          define GARRYS_DESKTOP_INSTALL_TARGET_CMDS
+          	$(INSTALL) -D -m 0755 $(@D)/garrys-desktop $(TARGET_DIR)/usr/bin/garrys-desktop
+          endef
+
+          $(eval $(generic-package))
+          MKSRC
+
+      - name: Kernel video and mouse
         run: |
-          OUT="out-x86_64/images"
-          ISO_ROOT="iso-root"
-          rm -rf "$ISO_ROOT"
-          mkdir -p "$ISO_ROOT/boot/grub"
+          cfg=$(find . -name 'linux-x86_64.config' | head -n1)
+          test -n "$cfg"
+          echo >> "$cfg"
+          for o in PCI VT VT_CONSOLE DEVTMPFS DRM DRM_FBDEV_EMULATION DRM_VMWGFX DRM_VBOXVIDEO FB FB_DEVICE FRAMEBUFFER_CONSOLE INPUT_MOUSEDEV; do
+            echo "CONFIG_$o=y" >> "$cfg"
+          done
 
-          KERNEL=$(find "$OUT" -maxdepth 1 \( -name "bzImage" -o -name "*Image*" \) | head -n1)
-          INITRD=$(find "$OUT" -maxdepth 1 -name "rootfs.cpio.gz" | head -n1)
+      - name: Mount system folders
+        run: |
+          f=$(grep -rl 'respawn:/usr/bin/garrys-desktop' . --exclude-dir=.git --exclude-dir=.github | head -n1)
+          test -n "$f"
+          sed -i '/^[[:space:]]*::sysinit:\/etc\/init.d\/rcS/i ::sysinit:/bin/mount -t devtmpfs dev /dev\n::sysinit:/bin/mount -t proc proc /proc\n::sysinit:/bin/mount -t sysfs sys /sys' "$f"
 
-          test -n "$KERNEL" && test -n "$INITRD"
-          cp "$KERNEL" "$ISO_ROOT/boot/vmlinuz"
-          cp "$INITRD" "$ISO_ROOT/boot/initrd.img"
+      - name: Get Buildroot
+        run: make get-buildroot
 
-          cat <<'EOF' > "$ISO_ROOT/boot/grub/grub.cfg"
-          set default=0
-          set timeout=2
+      - name: Build system
+        run: make x86_64
 
-          menuentry "Garry's OS 1.0 (Desktop)" {
-              linux /boot/vmlinuz console=tty0 console=ttyS0,115200 quiet
-              initrd /boot/initrd.img
-          }
+      - name: Make ISO
+        run: make iso ARCH=x86_64
 
-          menuentry "Garry's OS 1.0 (Console / Safe Mode)" {
-              linux /boot/vmlinuz console=tty0 console=ttyS0,115200 single
-              initrd /boot/initrd.img
-          }
-          EOF
+      - name: Collect ISO
+        run: |
+          mkdir -p dist
+          find . -name '*.iso' -not -path './dist/*' -exec cp {} dist/ \;
+          ls -lh dist
 
-          grub-mkrescue -o "garrys-os-x86_64.iso" "$ISO_ROOT"
-
-      - name: Upload x86_64 ISO artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: garrys-os-x86_64-iso
-          path: garrys-os-x86_64.iso
+          path: dist/*.iso
           if-no-files-found: error
-
-  build-aarch64:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install host dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential cpio file flex git libelf-dev \
-            libssl-dev mtools patchelf unzip wget pkg-config
-
-      - name: Fix typos in defconfigs
-        run: |
-          find . -maxdepth 5 -name "*defconfig*" -exec sed -i 's/BR2_PACKAGE_UTILе_LINUX=y/BR2_PACKAGE_UTIL_LINUX=y/g' {} +
-
-      - name: Download Buildroot
-        run: |
-          wget -q "https://buildroot.org/downloads/buildroot-${BUILDROOT_VERSION}.tar.xz"
-          tar -xf "buildroot-${BUILDROOT_VERSION}.tar.xz"
-          mv "buildroot-${BUILDROOT_VERSION}" br
-
-      - name: Build Buildroot (aarch64)
-        env:
-          BR2_DL_DIR: /tmp/br-dl
-        run: |
-          mkdir -p "$BR2_DL_DIR"
-          EXT_DIR=$(find . -maxdepth 4 -name "external.desc" -printf '%h\n' | head -n1)
-          DEFCONFIG=$(find . -maxdepth 5 -name "*aarch64*defconfig" | head -n1)
-          EXT_ABS="$(pwd)/${EXT_DIR:-.}"
-
-          mkdir -p "$(pwd)/out-aarch64"
-          if [ -n "$DEFCONFIG" ] && [ -f "$DEFCONFIG" ]; then
-            cp "$DEFCONFIG" "$(pwd)/out-aarch64/.config"
-          fi
-          make -C br BR2_EXTERNAL="$EXT_ABS" O="$(pwd)/out-aarch64" olddefconfig
-          make -C br -j"$(nproc)"
-
-      - name: Upload aarch64 images
-        uses: actions/upload-artifact@v4
-        with:
-          name: garrys-os-aarch64-images
-          path: out-aarch64/images/*
