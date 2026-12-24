@@ -1,0 +1,38 @@
+name: Build ISO
+
+on:
+  workflow_dispatch:
+
+jobs:
+  x86_64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex cpio file rsync unzip wget curl \
+            libncurses-dev python3 xorriso grub-pc-bin grub-efi-amd64-bin mtools
+
+      - name: Get Buildroot
+        run: make get-buildroot
+
+      - name: Build system
+        run: make x86_64
+
+      - name: Make ISO
+        run: make iso ARCH=x86_64
+
+      - name: Collect ISO
+        run: |
+          mkdir -p dist
+          find . -name '*.iso' -not -path './dist/*' -exec cp {} dist/ \;
+          ls -lh dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: garrys-os-x86_64-iso
+          path: dist/*.iso
+          if-no-files-found: error
