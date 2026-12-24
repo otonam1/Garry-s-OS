@@ -1,50 +1,199 @@
-name: Build ISO
+name: Build Garry's OS ISO
 
 on:
   workflow_dispatch:
+  push:
+    branches: [ main, master ]
+    paths:
+      - '.github/workflows/build-iso.yml'
+      - 'src/desktop/**'
+      - 'overlay/**'
+      - 'scripts/**'
+      - 'buildroot/**'
+      - 'external/**'
+
+permissions:
+  contents: read
+
+env:
+  BUILDROOT_VERSION: "2025.02.2"
 
 jobs:
-  x86_64:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 350
+  build-x86_64-iso:
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Install packages
+      - name: Install host dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential bc bison flex cpio file rsync unzip wget curl \
-            libncurses-dev python3 xorriso grub-pc-bin grub-efi-amd64-bin mtools
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential cpio file flex git libelf-dev \
+            libssl-dev mtools patchelf unzip wget xorriso grub-pc-bin \
+            grub-efi-amd64-bin dosfstools pkg-config
 
-      - name: Fix permissions
-        run: grep -rlI '^#!' . --exclude-dir=.git | xargs -r chmod +x
-
-      - name: Fix kernel config
+      - name: Fix typos in defconfigs
         run: |
-          files=$(find . -name '*_defconfig' -not -path './.git/*')
-          test -n "$files"
-          for f in $files; do
-            printf '\nBR2_PACKAGE_HOST_LINUX_HEADERS_CUSTOM_6_12=y\nBR2_LINUX_KERNEL_NEEDS_HOST_LIBELF=y\nBR2_LINUX_KERNEL_NEEDS_HOST_OPENSSL=y\n' >> "$f"
-            echo "patched $f"
+          find . -maxdepth 5 -name "*defconfig*" -exec sed -i 's/BR2_PACKAGE_UTILе_LINUX=y/BR2_PACKAGE_UTIL_LINUX=y/g' {} +
+
+      - name: Locate external tree and defconfig
+        id: paths
+        run: |
+          EXT_DIR=$(find . -maxdepth 4 -name "external.desc" -printf '%h\n' | head -n1)
+          DEFCONFIG=$(find . -maxdepth 5 \( -name "*x86_64*defconfig" -o -name "garrys_x86_64_defconfig" \) | head -n1)
+          echo "EXT_DIR=${EXT_DIR:-.}" >> "$GITHUB_OUTPUT"
+          echo "DEFCONFIG=${DEFCONFIG}" >> "$GITHUB_OUTPUT"
+          echo "EXT_DIR=${EXT_DIR:-.}"
+          echo "DEFCONFIG=${DEFCONFIG}"
+
+      - name: Download Buildroot
+        run: |
+          wget -q "https://buildroot.org/downloads/buildroot-${BUILDROOT_VERSION}.tar.xz"
+          tar -xf "buildroot-${BUILDROOT_VERSION}.tar.xz"
+          mv "buildroot-${BUILDROOT_VERSION}" br
+
+      - name: Prepare autostart GUI script in overlay
+        run: |
+          OVERLAY_DIR="overlay"
+          mkdir -p "${OVERLAY_DIR}/etc/init.d" "${OVERLAY_DIR}/usr/local/bin"
+
+          cat <<'EOF' > "${OVERLAY_DIR}/usr/local/bin/start-garrys-desktop"
+          #!/bin/sh
+          export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/0}"
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 0700 "$XDG_RUNTIME_DIR"
+
+          # Пробуем KMS/DRM для запуска SDL2 напрямую без X11, затем fbcon
+          for drv in kmsdrm fbcon; do
+            if SDL_VIDEODRIVER="$drv" /usr/bin/garrys-desktop; then
+              exit 0
+            fi
           done
 
-      - name: Get Buildroot
-        run: make get-buildroot
+          echo "[Garry's OS] SDL2 GUI failed to start, falling back to console." >&2
+          exit 1
+          EOF
+          chmod +x "${OVERLAY_DIR}/usr/local/bin/start-garrys-desktop"
 
-      - name: Build system
-        run: make x86_64
+          cat <<'EOF' > "${OVERLAY_DIR}/etc/init.d/S99garrys-desktop"
+          #!/bin/sh
+          case "$1" in
+            start)
+              echo "Starting Garry's OS Desktop..."
+              # Запускаем на vt1, оставляя vt2..vt6 доступными по Alt+F2..F6
+              setsid /usr/local/bin/start-garrys-desktop </dev/tty1 >/dev/tty1 2>&1 &
+              ;;
+            stop)
+              killall garrys-desktop 2>/dev/null || true
+              ;;
+            *)
+              echo "Usage: $0 {start|stop}"
+              exit 1
+              ;;
+          esac
+          EOF
+          chmod +x "${OVERLAY_DIR}/etc/init.d/S99garrys-desktop"
 
-      - name: Make ISO
-        run: make iso ARCH=x86_64
-
-      - name: Collect ISO
+      - name: Configure and build Buildroot (x86_64)
+        env:
+          BR2_DL_DIR: /tmp/br-dl
         run: |
-          mkdir -p dist
-          find . -name '*.iso' -not -path './dist/*' -exec cp {} dist/ \;
-          ls -lh dist
+          mkdir -p "$BR2_DL_DIR"
+          EXT_ABS="$(pwd)/${{ steps.paths.outputs.EXT_DIR }}"
+          make -C br BR2_EXTERNAL="$EXT_ABS" O="$(pwd)/out-x86_64" \
+            "$(basename "${{ steps.paths.outputs.DEFCONFIG }}")" || true
 
-      - uses: actions/upload-artifact@v4
+          if [ -n "${{ steps.paths.outputs.DEFCONFIG }}" ] && [ -f "${{ steps.paths.outputs.DEFCONFIG }}" ]; then
+            cp "${{ steps.paths.outputs.DEFCONFIG }}" "$(pwd)/out-x86_64/.config"
+            make -C br BR2_EXTERNAL="$EXT_ABS" O="$(pwd)/out-x86_64" olddefconfig
+          fi
+
+          # Гарантируем наличие нужных опций для графического вывода и initramfs
+          scripts_cfg="$(pwd)/out-x86_64/.config"
+          grep -q '^BR2_TARGET_ROOTFS_CPIO_GZIP=y' "$scripts_cfg" || echo 'BR2_TARGET_ROOTFS_CPIO_GZIP=y' >> "$scripts_cfg"
+          make -C br BR2_EXTERNAL="$EXT_ABS" O="$(pwd)/out-x86_64" olddefconfig
+          make -C br -j"$(nproc)"
+
+      - name: Build bootable ISO (GRUB + Kernel + initramfs)
+        run: |
+          OUT="out-x86_64/images"
+          ISO_ROOT="iso-root"
+          rm -rf "$ISO_ROOT"
+          mkdir -p "$ISO_ROOT/boot/grub"
+
+          KERNEL=$(find "$OUT" -maxdepth 1 \( -name "bzImage" -o -name "*Image*" \) | head -n1)
+          INITRD=$(find "$OUT" -maxdepth 1 -name "rootfs.cpio.gz" | head -n1)
+
+          test -n "$KERNEL" && test -n "$INITRD"
+          cp "$KERNEL" "$ISO_ROOT/boot/vmlinuz"
+          cp "$INITRD" "$ISO_ROOT/boot/initrd.img"
+
+          cat <<'EOF' > "$ISO_ROOT/boot/grub/grub.cfg"
+          set default=0
+          set timeout=2
+
+          menuentry "Garry's OS 1.0 (Desktop)" {
+              linux /boot/vmlinuz console=tty0 console=ttyS0,115200 quiet
+              initrd /boot/initrd.img
+          }
+
+          menuentry "Garry's OS 1.0 (Console / Safe Mode)" {
+              linux /boot/vmlinuz console=tty0 console=ttyS0,115200 single
+              initrd /boot/initrd.img
+          }
+          EOF
+
+          grub-mkrescue -o "garrys-os-x86_64.iso" "$ISO_ROOT"
+
+      - name: Upload x86_64 ISO artifact
+        uses: actions/upload-artifact@v4
         with:
           name: garrys-os-x86_64-iso
-          path: dist/*.iso
+          path: garrys-os-x86_64.iso
           if-no-files-found: error
+
+  build-aarch64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential cpio file flex git libelf-dev \
+            libssl-dev mtools patchelf unzip wget pkg-config
+
+      - name: Fix typos in defconfigs
+        run: |
+          find . -maxdepth 5 -name "*defconfig*" -exec sed -i 's/BR2_PACKAGE_UTILе_LINUX=y/BR2_PACKAGE_UTIL_LINUX=y/g' {} +
+
+      - name: Download Buildroot
+        run: |
+          wget -q "https://buildroot.org/downloads/buildroot-${BUILDROOT_VERSION}.tar.xz"
+          tar -xf "buildroot-${BUILDROOT_VERSION}.tar.xz"
+          mv "buildroot-${BUILDROOT_VERSION}" br
+
+      - name: Build Buildroot (aarch64)
+        env:
+          BR2_DL_DIR: /tmp/br-dl
+        run: |
+          mkdir -p "$BR2_DL_DIR"
+          EXT_DIR=$(find . -maxdepth 4 -name "external.desc" -printf '%h\n' | head -n1)
+          DEFCONFIG=$(find . -maxdepth 5 -name "*aarch64*defconfig" | head -n1)
+          EXT_ABS="$(pwd)/${EXT_DIR:-.}"
+
+          mkdir -p "$(pwd)/out-aarch64"
+          if [ -n "$DEFCONFIG" ] && [ -f "$DEFCONFIG" ]; then
+            cp "$DEFCONFIG" "$(pwd)/out-aarch64/.config"
+          fi
+          make -C br BR2_EXTERNAL="$EXT_ABS" O="$(pwd)/out-aarch64" olddefconfig
+          make -C br -j"$(nproc)"
+
+      - name: Upload aarch64 images
+        uses: actions/upload-artifact@v4
+        with:
+          name: garrys-os-aarch64-images
+          path: out-aarch64/images/*
