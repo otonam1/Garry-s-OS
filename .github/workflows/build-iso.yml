@@ -19,12 +19,12 @@ jobs:
       - name: Fix permissions
         run: grep -rlI '^#!' . --exclude-dir=.git | xargs -r chmod +x
 
-      - name: Fix kernel headers
+      - name: Fix kernel config
         run: |
           files=$(find . -name '*_defconfig' -not -path './.git/*')
           test -n "$files"
           for f in $files; do
-            printf '\nBR2_PACKAGE_HOST_LINUX_HEADERS_CUSTOM_6_12=y\n' >> "$f"
+            printf '\nBR2_PACKAGE_HOST_LINUX_HEADERS_CUSTOM_6_12=y\nBR2_LINUX_KERNEL_NEEDS_HOST_LIBELF=y\nBR2_LINUX_KERNEL_NEEDS_HOST_OPENSSL=y\n' >> "$f"
             echo "patched $f"
           done
 
