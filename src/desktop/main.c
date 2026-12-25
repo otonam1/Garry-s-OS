@@ -177,13 +177,30 @@ static void click(int x,int y,int w,int h) {
     else if(inside(634,165,270,112)) active_window=2;
 }
 int main(void) {
-    if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_EVENTS)!=0) return 1;
+    /* The minimal Buildroot image has no X11/Wayland server.
+       The session wrapper selects SDL's Linux framebuffer backend. */
+    if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_EVENTS)!=0) {
+        fprintf(stderr, "Garry's OS desktop: SDL video init failed: %s\\n", SDL_GetError());
+        fflush(stderr);
+        return 1;
+    }
     window=SDL_CreateWindow("Garry's OS",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,
-        SW,SH,SDL_WINDOW_FULLSCREEN_DESKTOP|SDL_WINDOW_ALLOW_HIGHDPI);
-    if(!window){SDL_Quit();return 2;}
+        SW,SH,SDL_WINDOW_FULLSCREEN);
+    if(!window) {
+        fprintf(stderr, "Garry's OS desktop: cannot open framebuffer window: %s\\n", SDL_GetError());
+        fflush(stderr);
+        SDL_Quit();
+        return 2;
+    }
     renderer=SDL_CreateRenderer(window,-1,SDL_RENDERER_ACCELERATED|SDL_RENDERER_PRESENTVSYNC);
     if(!renderer) renderer=SDL_CreateRenderer(window,-1,SDL_RENDERER_SOFTWARE);
-    if(!renderer){SDL_DestroyWindow(window);SDL_Quit();return 3;}
+    if(!renderer) {
+        fprintf(stderr, "Garry's OS desktop: renderer creation failed: %s\\n", SDL_GetError());
+        fflush(stderr);
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return 3;
+    }
     SDL_SetRenderDrawBlendMode(renderer,SDL_BLENDMODE_BLEND);
     while(running) {
         SDL_Event e;
