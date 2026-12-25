@@ -24,7 +24,8 @@
 static SDL_Window *window;
 static SDL_Renderer *renderer;
 static int running = 1, menu_open = 0, active_window = 0;
-static int mouse_x, mouse_y;\nstatic int card_x[3], card_y;
+static int mouse_x, mouse_y;
+static int card_x[3], card_y;
 
 static void color(unsigned c) {
     SDL_SetRenderDrawColor(renderer, (c>>16)&255, (c>>8)&255, c&255, 255);
