@@ -1,316 +1,50 @@
-name: Build ISO
+name: Build Garry's OS
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "overlay/**"
+      - "buildroot-external/**"
+      - "scripts/**"
+      - "Makefile"
+      - ".github/workflows/build-iso.yml"
+
+permissions:
+  contents: read
 
 jobs:
-  x86_64:
+  build:
+    name: Build ${{ matrix.arch }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Install packages
+      - name: Install host dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential bc bison flex cpio file rsync unzip wget curl \
-            libncurses-dev python3 xorriso grub-pc-bin grub-efi-amd64-bin mtools
+          sudo apt-get install -y build-essential bc bison flex cpio file rsync unzip wget curl             libncurses-dev python3 xorriso grub-pc-bin grub-efi-amd64-bin grub-efi-arm64-bin             mtools device-tree-compiler
 
-      - name: Fix permissions
-        run: grep -rlI '^#!' . --exclude-dir=.git | xargs -r chmod +x
-
-      - name: Fix kernel config
-        run: |
-          files=$(find . -name '*_defconfig' -not -path './.git/*')
-          test -n "$files"
-          for f in $files; do
-            printf '\nBR2_PACKAGE_HOST_LINUX_HEADERS_CUSTOM_6_12=y\nBR2_LINUX_KERNEL_NEEDS_HOST_LIBELF=y\nBR2_LINUX_KERNEL_NEEDS_HOST_OPENSSL=y\n' >> "$f"
-            echo "patched $f"
-          done
-
-      - name: Framebuffer desktop
-        run: |
-          cat > src/desktop/main.c <<'CSRC'
-          #include <dirent.h>
-          #include <time.h>
-          #include <fcntl.h>
-          #include <linux/fb.h>
-          #include <linux/kd.h>
-          #include <poll.h>
-          #include <stdint.h>
-          #include <stdio.h>
-          #include <stdlib.h>
-          #include <string.h>
-          #include <sys/ioctl.h>
-          #include <sys/mman.h>
-          #include <termios.h>
-          #include <unistd.h>
-
-          static uint32_t *back; static uint8_t *screen; static int W, H, pitch;
-          static struct termios cooked;
-
-          static void fill(int x,int y,int w,int h,int r,int g,int b){
-            for(int j=y<0?0:y;j<y+h&&j<H;j++)
-              for(int i=x<0?0:x;i<x+w&&i<W;i++) back[j*W+i]=(r<<16)|(g<<8)|b;
-          }
-          static const char *PC=".-/+=*:";
-          static const unsigned char pg[7][7]={{0,0,0,0,0,12,12},{0,0,0,31,0,0,0},{1,1,2,4,8,16,16},{0,4,4,31,4,4,0},{0,0,31,0,31,0,0},{0,21,14,31,14,21,0},{0,12,12,0,12,12,0}};
-          static void text(int x,int y,const char *s,int sc,int r,int g,int b){
-            static const unsigned char gl[37][7]={
-             {14,17,19,21,25,17,14},{4,12,4,4,4,4,14},{14,17,1,2,4,8,31},{30,1,1,14,1,1,30},
-             {2,6,10,18,31,2,2},{31,16,16,30,1,1,30},{6,8,16,30,17,17,14},{31,1,2,4,8,8,8},
-             {14,17,17,14,17,17,14},{14,17,17,15,1,2,12},{14,17,17,31,17,17,17},{30,17,17,30,17,17,30},
-             {14,17,16,16,16,17,14},{28,18,17,17,17,18,28},{31,16,16,30,16,16,31},{31,16,16,30,16,16,16},
-             {14,17,16,23,17,17,15},{17,17,17,31,17,17,17},{14,4,4,4,4,4,14},{7,2,2,2,18,18,12},
-             {17,18,20,24,20,18,17},{16,16,16,16,16,16,31},{17,27,21,21,17,17,17},{17,25,21,19,17,17,17},
-             {14,17,17,17,17,17,14},{30,17,17,30,16,16,16},{14,17,17,17,21,18,13},{30,17,17,30,20,18,17},
-             {15,16,16,14,1,1,30},{31,4,4,4,4,4,4},{17,17,17,17,17,17,14},{17,17,17,17,17,10,4},
-             {17,17,17,21,21,21,10},{17,17,10,4,10,17,17},{17,17,10,4,4,4,4},{31,1,2,4,8,16,31},{0}};
-            for(int i=0;s[i];i++){
-              int c=s[i]; if(c>='a'&&c<='z') c-=32;
-              int n=c>='A'&&c<='Z'?c-'A'+10:c>='0'&&c<='9'?c-'0':36;
-              char *q=strchr(PC,s[i]);
-              for(int v=0;v<7;v++) for(int u=0;u<5;u++)
-                if((q?pg[q-PC][v]:gl[n][v])&(1<<(4-u))) fill(x+(i*6+u)*sc,y+v*sc,sc,sc,r,g,b);
-            }
-          }
-          static void graphics(void){
-            struct termios raw=cooked; raw.c_lflag&=~(ICANON|ECHO|ISIG);
-            tcsetattr(0,TCSAFLUSH,&raw); ioctl(0,KDSETMODE,KD_GRAPHICS);
-          }
-          static void run(const char *cmd){
-            ioctl(0,KDSETMODE,KD_TEXT); tcsetattr(0,TCSAFLUSH,&cooked);
-            printf("\033[2J\033[HType exit to return to the desktop\n"); fflush(stdout);
-            system(cmd);
-            graphics();
-          }
-          static void fail(const char *why){
-            printf("Desktop error: %s\n",why); fflush(stdout);
-            execl("/bin/sh","sh",(char*)0); exit(1);
-          }
-
-          enum{CALC,FILES,ABOUT};
-          static const char *TITLE[]={"CALCULATOR","FILE BROWSER","ABOUT"};
-          static struct{int on,x,y,w,h;}win[3]={{0,80,90,220,250},{0,200,70,420,330},{0,160,150,380,170}};
-          static int order[3]={0,1,2},menu=-1,drag=-1,dx,dy,mx,my;
-          static char dir[256]="/",disp[24]="0";
-          static double acc; static char op; static int fresh=1;
-          static const char *HEAD[]={"APPLICATIONS","PLACES","SYSTEM"};
-          static const int HX[]={34,188,272};
-          static const char *ITEM[3][5]={{"TERMINAL","WEB BROWSER","CALCULATOR"},{"HOME","FILE SYSTEM"},{"ABOUT","INSTALL TO DISK","REBOOT","SHUT DOWN"}};
-          static const char *KEYS="789/456*123-C0=+";
-          static int in(int x,int y,int w,int h){return mx>=x&&mx<x+w&&my>=y&&my<y+h;}
-          static void raise_(int n){int i=0;while(order[i]!=n)i++;for(;i<2;i++)order[i]=order[i+1];order[2]=n;win[n].on=1;}
-          static void window(int n){
-            int x=win[n].x,y=win[n].y,w=win[n].w,h=win[n].h;
-            fill(x-2,y-2,w+4,h+4,30,20,14); fill(x,y,w,24,142,74,30);
-            text(x+8,y+5,TITLE[n],2,255,240,220); fill(x+w-22,y+3,18,18,217,102,31); text(x+w-18,y+5,"X",2,255,255,255);
-            fill(x,y+24,w,h-24,62,48,40);
-            if(n==CALC){
-              fill(x+10,y+34,200,34,25,18,14); text(x+200-(int)strlen(disp)*12,y+44,disp,2,255,255,255);
-              for(int i=0;i<16;i++){char k[2]={KEYS[i],0};int bx=x+10+i%4*51,by=y+78+i/4*42;
-                fill(bx,by,47,38,98,78,64); text(bx+18,by+12,k,2,245,235,225);}
-            } else if(n==FILES){
-              text(x+10,y+32,dir,2,255,190,120); fill(x+w-60,y+28,52,22,98,78,64); text(x+w-50,y+32,"UP",2,255,255,255);
-              DIR *d=opendir(dir); struct dirent *e; int row=0;
-              while(d&&(e=readdir(d))&&row<13){ if(e->d_name[0]=='.')continue;
-                int isd=e->d_type==DT_DIR; int cy=y+58+row++*20;
-                fill(x+10,cy,14,12,isd?232:220,isd?140:220,isd?60:210); text(x+32,cy,e->d_name,2,240,232,224); }
-              if(d)closedir(d);
-            } else {
-              text(x+20,y+50,"GARRYS OS 1.0",3,255,160,70); text(x+20,y+95,"LINUX 6.12 - BUILDROOT",2,240,232,224);
-              text(x+20,y+125,"RETRO DESKTOP SHELL",2,240,232,224);
-            }
-          }
-          static void draw(void){
-            for(int j=0;j<H;j++) fill(0,j,W,1,205-j*160/H,95-j*75/H,25-j*18/H);
-            text(W/2-200,H/2-30,"GARRYS OS",8,225,135,60);
-            for(int i=0;i<3;i++) if(win[order[i]].on) window(order[i]);
-            fill(0,0,W,28,60,42,30); fill(8,7,14,14,232,120,40);
-            for(int i=0;i<3;i++){ if(menu==i)fill(HX[i]-6,0,(int)strlen(HEAD[i])*12+12,28,217,102,31); text(HX[i],7,HEAD[i],2,242,230,217);}
-            char clk[8]; time_t t=time(0); strftime(clk,8,"%H:%M",localtime(&t)); text(W-70,7,clk,2,242,230,217);
-            fill(0,H-28,W,28,60,42,30);
-            for(int i=0,p=0;i<3;i++) if(win[i].on){ fill(6+p*176,H-25,170,22,order[2]==i?142:98,order[2]==i?74:70,45); text(14+p*176,H-21,TITLE[i],2,255,240,220); p++; }
-            if(menu>=0){ int x=HX[menu]-6; int n=0; while(n<5&&ITEM[menu][n])n++;
-              fill(x,28,210,n*28+6,60,42,30);
-              for(int i=0;i<n;i++){ if(in(x,31+i*28,210,28))fill(x+3,31+i*28,204,28,217,102,31); text(x+14,38+i*28,ITEM[menu][i],2,242,230,217);}}
-            for(int k=0;k<16;k++){ fill(mx,my+k,k*2/3+2,1,0,0,0); fill(mx+1,my+k,k*2/3,1,255,255,255); }
-            for(int j=0;j<H;j++) memcpy(screen+j*pitch,back+j*W,W*4);
-          }
-          static void key(char k){
-            if(k>='0'&&k<='9'){ if(fresh){disp[0]=0;fresh=0;} size_t n=strlen(disp); if(!strcmp(disp,"0"))n=0; if(n<12){disp[n]=k;disp[n+1]=0;} return; }
-            if(k=='C'){acc=0;op=0;fresh=1;strcpy(disp,"0");return;}
-            double v=atof(disp);
-            if(op=='+')v=acc+v; else if(op=='-')v=acc-v; else if(op=='*')v=acc*v; else if(op=='/')v=v?acc/v:0;
-            acc=v; op=k=='='?0:k; fresh=1; snprintf(disp,sizeof disp,"%.10g",v);
-          }
-          static void choose(int m,int i){
-            if(m==0&&i==0)run("/bin/sh");
-            else if(m==0&&i==1)run("udhcpc -i eth0 -n -q; links http://lite.duckduckgo.com/lite/ || { echo Browser failed; read x; }");
-            else if(m==0)raise_(CALC);
-            else if(m==1){strcpy(dir,i?"/":"/root");raise_(FILES);}
-            else if(i==0)raise_(ABOUT);
-            else if(i==1)run("garry-install; echo Press Enter; read x");
-            else { sync(); system(i==2?"reboot":"poweroff"); }
-          }
-          static void click(void){
-            if(menu>=0){ int m=menu,x=HX[m]-6; menu=-1;
-              for(int i=0;i<5&&ITEM[m][i];i++) if(in(x,31+i*28,210,28)){choose(m,i);return;} }
-            for(int i=0;i<3;i++) if(in(HX[i]-6,0,(int)strlen(HEAD[i])*12+12,28)){menu=i;return;}
-            for(int i=0,p=0;i<3;i++) if(win[i].on){ if(in(6+p*176,H-28,170,28)){raise_(i);return;} p++; }
-            for(int j=2;j>=0;j--){ int n=order[j],x=win[n].x,y=win[n].y,w=win[n].w;
-              if(!win[n].on||!in(x,y,w,win[n].h))continue;
-              raise_(n);
-              if(in(x+w-24,y,24,24))win[n].on=0;
-              else if(my<y+24){drag=n;dx=mx-x;dy=my-y;}
-              else if(n==CALC){for(int i=0;i<16;i++)if(in(x+10+i%4*51,y+78+i/4*42,47,38))key(KEYS[i]);}
-              else if(n==FILES){
-                if(in(x+w-60,y+28,52,22)){char *s=strrchr(dir,'/'); if(s)s[s==dir]=0;}
-                else if(my>=y+58){ DIR *d=opendir(dir); struct dirent *e; int row=0,want=(my-y-58)/20;
-                  while(d&&(e=readdir(d))){ if(e->d_name[0]=='.')continue;
-                    if(row++==want){ if(e->d_type==DT_DIR&&strlen(dir)+strlen(e->d_name)<250){ if(dir[1])strcat(dir,"/"); strcat(dir,e->d_name);} break; } }
-                  if(d)closedir(d); } }
-              return;
-            }
-          }
-          int main(void){
-            struct fb_var_screeninfo v; struct fb_fix_screeninfo f;
-            int fb=-1;
-            for(int i=0;i<50&&(fb=open("/dev/fb0",O_RDWR))<0;i++) usleep(100000);
-            if(fb<0) fail("no /dev/fb0");
-            if(ioctl(fb,FBIOGET_VSCREENINFO,&v)||ioctl(fb,FBIOGET_FSCREENINFO,&f)) fail("fb info");
-            if(v.bits_per_pixel!=32) fail("screen is not 32 bit");
-            W=v.xres; H=v.yres; pitch=f.line_length;
-            screen=mmap(0,f.smem_len,PROT_READ|PROT_WRITE,MAP_SHARED,fb,0);
-            back=malloc((size_t)W*H*4);
-            if(screen==MAP_FAILED||!back) fail("no memory");
-            int mouse=open("/dev/input/mice",O_RDONLY|O_NONBLOCK);
-            tcgetattr(0,&cooked); graphics();
-            mx=W/2; my=H/2; int was=0;
-            for(;;){
-              draw();
-              struct pollfd p[2]={{0,POLLIN,0},{mouse,POLLIN,0}};
-              poll(p,2,1000);
-              unsigned char k,m[3];
-              if((p[0].revents&POLLIN)&&read(0,&k,1)==1&&k=='t') run("/bin/sh");
-              while(read(mouse,m,3)==3){
-                mx+=(signed char)m[1]; my-=(signed char)m[2];
-                mx=mx<0?0:mx>=W?W-1:mx; my=my<0?0:my>=H?H-1:my;
-                int down=m[0]&1;
-                if(down&&!was)click();
-                if(!down)drag=-1;
-                if(drag>=0){win[drag].x=mx-dx; win[drag].y=my-dy<28?28:my-dy;}
-                was=down;
-              }
-            }
-          }
-          CSRC
-          mk=$(find . -name 'garrys-desktop.mk' | head -n1)
-          test -n "$mk"
-          cat > "$mk" <<'MKSRC'
-          GARRYS_DESKTOP_VERSION = 1.0
-          GARRYS_DESKTOP_SITE = $(BR2_EXTERNAL_GARRYS_PATH)/../src/desktop
-          GARRYS_DESKTOP_SITE_METHOD = local
-
-          define GARRYS_DESKTOP_BUILD_CMDS
-          	$(TARGET_CC) $(TARGET_CFLAGS) -o $(@D)/garrys-desktop $(@D)/main.c $(TARGET_LDFLAGS)
-          endef
-
-          define GARRYS_DESKTOP_INSTALL_TARGET_CMDS
-          	$(INSTALL) -D -m 0755 $(@D)/garrys-desktop $(TARGET_DIR)/usr/bin/garrys-desktop
-          endef
-
-          $(eval $(generic-package))
-          MKSRC
-
-      - name: Kernel video and mouse
-        run: |
-          cfg=$(find . -name 'linux-x86_64.config' | head -n1)
-          test -n "$cfg"
-          echo >> "$cfg"
-          for o in DEVTMPFS_MOUNT BLK_DEV_SR ISO9660_FS NET INET PACKET UNIX NETDEVICES ETHERNET NET_VENDOR_AMD PCNET32 NET_VENDOR_INTEL E1000 BLOCK SCSI BLK_DEV_SD ATA ATA_SFF ATA_BMDMA ATA_PIIX SATA_AHCI EXT4_FS MSDOS_PARTITION EFI_PARTITION PCI VT VT_CONSOLE DEVTMPFS DRM DRM_FBDEV_EMULATION DRM_VMWGFX DRM_VBOXVIDEO FB FB_DEVICE FRAMEBUFFER_CONSOLE INPUT_MOUSEDEV; do
-            echo "CONFIG_$o=y" >> "$cfg"
-          done
-
-      - name: Mount system folders
-        run: |
-          f=$(grep -rl 'respawn:/usr/bin/garrys-desktop' . --exclude-dir=.git --exclude-dir=.github | head -n1)
-          test -n "$f"
-          sed -i '/^[[:space:]]*::sysinit:\/etc\/init.d\/rcS/i ::sysinit:/bin/mount -t devtmpfs dev /dev\n::sysinit:/bin/mount -t proc proc /proc\n::sysinit:/bin/mount -t sysfs sys /sys' "$f"
-
-      - name: Installer and browser
-        run: |
-          d=$(dirname "$(find . -name garry-install -type f | head -n1)")
-          test -f "$d/garry-install"
-          cat > "$d/garry-install" <<'INST'
-          #!/bin/sh
-          set -e
-          echo "Garry's OS installer"
-          grep -E ' sd[a-z]$' /proc/partitions || true
-          printf 'Target disk (example /dev/sda): '; read D
-          case "$D" in /dev/sd[a-z]) ;; *) echo "Wrong disk name"; exit 1;; esac
-          [ -b "$D" ] || { echo "Disk not found"; exit 1; }
-          printf 'ALL DATA ON %s WILL BE ERASED. Type ERASE: ' "$D"; read A
-          [ "$A" = ERASE ] || exit 1
-          mkdir -p /tmp/cd /tmp/hd
-          mount -r /dev/sr0 /tmp/cd
-          B=/usr/share/garry-boot
-          S=$(cat /sys/class/block/${D#/dev/}/size)
-          N=$((S-2048))
-          le() { for i in 0 8 16 24; do printf "\\$(printf '%03o' $((($1>>i)&255)))"; done; }
-          dd if=/dev/zero of=$D bs=512 count=2048 2>/dev/null
-          dd if=$B/boot.img of=$D bs=440 count=1 conv=notrunc 2>/dev/null
-          { printf '\200\376\377\377\203\376\377\377'; le 2048; le $N; } | dd of=$D bs=1 seek=446 conv=notrunc 2>/dev/null
-          printf '\125\252' | dd of=$D bs=1 seek=510 conv=notrunc 2>/dev/null
-          dd if=$B/core.img of=$D bs=512 seek=1 conv=notrunc 2>/dev/null
-          sync
-          blockdev --rereadpt $D
-          sleep 2
-          mke2fs -F -q -t ext4 -O ^64bit,^metadata_csum ${D}1
-          mount ${D}1 /tmp/hd
-          echo "Copying system..."
-          for d in bin sbin etc lib lib64 usr root var opt; do
-            if [ -e /$d ] || [ -L /$d ]; then cp -a /$d /tmp/hd/; fi
-          done
-          for d in dev proc sys tmp run mnt boot/grub; do mkdir -p /tmp/hd/$d; done
-          chmod 1777 /tmp/hd/tmp
-          cp /tmp/cd/kernel /tmp/hd/boot/kernel
-          cat > /tmp/hd/boot/grub/grub.cfg <<EOF
-          set timeout=3
-          menuentry "Garry's OS" {
-            linux /boot/kernel root=${D}1 rootwait rw console=tty0
-          }
-          EOF
-          umount /tmp/hd /tmp/cd
-          sync
-          echo "DONE. Shut down, remove the ISO, start again."
-          INST
-          chmod +x "$d/garry-install"
-          boot=overlay/usr/share/garry-boot
-          mkdir -p $boot
-          cp /usr/lib/grub/i386-pc/boot.img $boot/
-          grub-mkimage -O i386-pc -p '(hd0,msdos1)/boot/grub' -o $boot/core.img biosdisk part_msdos ext2 normal linux configfile
-          for f in buildroot-external/configs/*x86_64*defconfig; do
-            printf '\nBR2_PACKAGE_LINKS=y\nBR2_PACKAGE_OPENSSL=y\nBR2_PACKAGE_CA_CERTIFICATES=y\n' >> "$f"
-          done
-
-      - name: Get Buildroot
+      - name: Download Buildroot
         run: make get-buildroot
 
-      - name: Build system
-        run: make x86_64
+      - name: Build root filesystem and kernel
+        run: make ${{ matrix.arch }}
 
-      - name: Make ISO
-        run: make iso ARCH=x86_64
+      - name: Create bootable ISO
+        run: make iso ARCH=${{ matrix.arch }}
 
-      - name: Collect ISO
-        run: |
-          mkdir -p dist
-          find . -name '*.iso' -not -path './dist/*' -exec cp {} dist/ \;
-          ls -lh dist
-
-      - uses: actions/upload-artifact@v4
+      - name: Upload ISO
+        uses: actions/upload-artifact@v4
         with:
-          name: garrys-os-x86_64-iso
-          path: dist/*.iso
+          name: garrys-os-${{ matrix.arch }}-iso
+          path: dist/garrys-os-1.0-${{ matrix.arch }}.iso
           if-no-files-found: error
