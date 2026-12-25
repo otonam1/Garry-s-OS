@@ -2,6 +2,8 @@ name: Build Garry's OS
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
     paths:
