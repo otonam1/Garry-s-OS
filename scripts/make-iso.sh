@@ -10,10 +10,12 @@ case "$ARCH" in
   x86_64)
     KERNEL="$IMG/bzImage"
     ISO="garrys-os-1.0-x86_64.iso"
+    VIDEO_ARGS="nomodeset video=vesafb:mtrr:3"
     ;;
   aarch64)
     KERNEL="$IMG/Image"
     ISO="garrys-os-1.0-aarch64.iso"
+    VIDEO_ARGS="video=efifb"
     ;;
   *)
     echo "Unsupported architecture: $ARCH" >&2
@@ -29,11 +31,14 @@ mkdir -p "$ROOT/boot/grub"
 cp "$KERNEL" "$ROOT/kernel"
 cp "$IMG/rootfs.cpio.gz" "$ROOT/rootfs.cpio.gz"
 
-cat > "$ROOT/boot/grub/grub.cfg" <<'GRUB'
+cat > "$ROOT/boot/grub/grub.cfg" <<GRUB
 set timeout=3
 set default=0
+insmod all_video
+set gfxmode=1024x768x32
+set gfxpayload=keep
 menuentry "Garry's OS 1.0" {
-  linux /kernel console=tty0 console=ttyS0,115200n8 rdinit=/sbin/init
+  linux /kernel console=tty0 ${VIDEO_ARGS} rdinit=/sbin/init
   initrd /rootfs.cpio.gz
 }
 GRUB
