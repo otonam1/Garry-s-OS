@@ -1,6 +1,6 @@
 #!/bin/sh
 
-# Prepare the basic virtual filesystems before starting user services.
+# Prepare virtual filesystems before BusyBox init starts respawn services.
 mkdir -p /proc /sys /dev /dev/pts /run /tmp /root
 chmod 1777 /tmp
 
@@ -9,15 +9,33 @@ mountpoint -q /sys 2>/dev/null || mount -t sysfs sysfs /sys
 mountpoint -q /dev 2>/dev/null || mount -t devtmpfs devtmpfs /dev
 mountpoint -q /dev/pts 2>/dev/null || mount -t devpts devpts /dev/pts
 
-# Populate device nodes on systems where devtmpfs is unavailable.
+# Some virtual machines expose no VT nodes through devtmpfs early in boot.
+# Create the standard character devices so init can open its configured ttys.
+make_node() {
+    path="$1"
+    major="$2"
+    minor="$3"
+    [ -e "$path" ] || mknod "$path" c "$major" "$minor" 2>/dev/null || true
+}
+make_node /dev/console 5 1
+make_node /dev/tty 5 0
+make_node /dev/tty0 4 0
+make_node /dev/tty1 4 1
+make_node /dev/tty2 4 2
+make_node /dev/ttyS0 4 64
+make_node /dev/null 1 3
+make_node /dev/zero 1 5
+make_node /dev/random 1 8
+make_node /dev/urandom 1 9
+make_node /dev/ptmx 5 2
+
+# Populate hotplug device nodes when mdev is available.
 if command -v mdev >/dev/null 2>&1; then
     echo /sbin/mdev > /proc/sys/kernel/hotplug 2>/dev/null || true
     mdev -s 2>/dev/null || true
 fi
 
-# Useful device links for console and SDL applications.
 [ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd
 [ -e /dev/stdin ] || ln -s /proc/self/fd/0 /dev/stdin
 [ -e /dev/stdout ] || ln -s /proc/self/fd/1 /dev/stdout
 [ -e /dev/stderr ] || ln -s /proc/self/fd/2 /dev/stderr
-
