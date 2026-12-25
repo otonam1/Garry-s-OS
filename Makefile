@@ -9,7 +9,7 @@ help:
 	@echo "Garry's OS: make get-buildroot, make x86_64, make aarch64, make iso ARCH=..., make test ARCH=..."
 
 get-buildroot:
-	./scripts/get-buildroot.sh
+	sh ./scripts/get-buildroot.sh
 
 config:
 	@test -d "$(BR_DIR)" || (echo "Run make get-buildroot first"; exit 1)
@@ -24,10 +24,10 @@ aarch64:
 	$(MAKE) -C $(BR_DIR) O=$(CURDIR)/output/aarch64 BR2_EXTERNAL=$(EXT)
 
 iso:
-	./scripts/make-iso.sh $(ARCH)
+	sh ./scripts/make-iso.sh $(ARCH)
 
 test:
-	./scripts/test-qemu.sh $(ARCH)
+	sh ./scripts/test-qemu.sh $(ARCH)
 
 clean:
 	rm -rf output iso-root dist buildroot downloads
