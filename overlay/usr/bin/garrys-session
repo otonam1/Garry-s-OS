@@ -1,0 +1,14 @@
+#!/bin/sh
+# This image is a direct framebuffer desktop: no X11 or Wayland server is installed.
+export SDL_VIDEODRIVER=fbcon
+export SDL_FBDEV=/dev/fb0
+export SDL_MOUSEDEV=/dev/input/mice
+export SDL_MOUSEDRV=PS2
+
+if [ ! -c /dev/fb0 ]; then
+    echo "Garry's OS: /dev/fb0 is missing; framebuffer driver did not initialize."
+    echo "Check VirtualBox Graphics Controller = VMSVGA and enable 3D Acceleration OFF."
+    exec /bin/sh
+fi
+
+exec /usr/bin/garrys-desktop
