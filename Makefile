@@ -3,9 +3,10 @@ BR_DIR := buildroot
 OUT := $(CURDIR)/output/$(ARCH)
 EXT := $(CURDIR)/buildroot-external
 
-.PHONY: help get-buildroot x86_64 aarch64 config iso test clean
+.PHONY: help get-buildroot config x86_64 aarch64 iso test clean
+
 help:
-	@echo "Garry's OS 1.0: get-buildroot, x86_64, aarch64, iso ARCH=..., test ARCH=..."
+	@echo "Garry's OS: make get-buildroot, make x86_64, make aarch64, make iso ARCH=..., make test ARCH=..."
 
 get-buildroot:
 	./scripts/get-buildroot.sh
@@ -16,11 +17,11 @@ config:
 
 x86_64:
 	$(MAKE) ARCH=x86_64 config
-	$(MAKE) -C $(BR_DIR) O=$(OUT) BR2_EXTERNAL=$(EXT)
+	$(MAKE) -C $(BR_DIR) O=$(CURDIR)/output/x86_64 BR2_EXTERNAL=$(EXT)
 
 aarch64:
 	$(MAKE) ARCH=aarch64 config
-	$(MAKE) -C $(BR_DIR) O=$(OUT) BR2_EXTERNAL=$(EXT)
+	$(MAKE) -C $(BR_DIR) O=$(CURDIR)/output/aarch64 BR2_EXTERNAL=$(EXT)
 
 iso:
 	./scripts/make-iso.sh $(ARCH)
