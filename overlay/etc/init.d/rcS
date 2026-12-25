@@ -1,6 +1,23 @@
 #!/bin/sh
-mount -t proc proc /proc 2>/dev/null || true
-mount -t sysfs sysfs /sys 2>/dev/null || true
-mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
-mkdir -p /dev/pts /run /tmp
-mount -t devpts devpts /dev/pts 2>/dev/null || true
+
+# Prepare the basic virtual filesystems before starting user services.
+mkdir -p /proc /sys /dev /dev/pts /run /tmp /root
+chmod 1777 /tmp
+
+mountpoint -q /proc 2>/dev/null || mount -t proc proc /proc
+mountpoint -q /sys 2>/dev/null || mount -t sysfs sysfs /sys
+mountpoint -q /dev 2>/dev/null || mount -t devtmpfs devtmpfs /dev
+mountpoint -q /dev/pts 2>/dev/null || mount -t devpts devpts /dev/pts
+
+# Populate device nodes on systems where devtmpfs is unavailable.
+if command -v mdev >/dev/null 2>&1; then
+    echo /sbin/mdev > /proc/sys/kernel/hotplug 2>/dev/null || true
+    mdev -s 2>/dev/null || true
+fi
+
+# Useful device links for console and SDL applications.
+[ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd
+[ -e /dev/stdin ] || ln -s /proc/self/fd/0 /dev/stdin
+[ -e /dev/stdout ] || ln -s /proc/self/fd/1 /dev/stdout
+[ -e /dev/stderr ] || ln -s /proc/self/fd/2 /dev/stderr
+
