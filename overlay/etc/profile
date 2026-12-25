@@ -1,1 +1,3 @@
-export TERM=linux\nexport PATH=/bin:/sbin:/usr/bin:/usr/sbin\n
+export TERM=linux
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export HOME=/root

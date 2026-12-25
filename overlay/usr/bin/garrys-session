@@ -1,0 +1,19 @@
+#!/bin/sh
+# Start the SDL framebuffer desktop; preserve a usable console if graphics fail.
+export SDL_VIDEODRIVER=fbcon
+export SDL_FBDEV=/dev/fb0
+export SDL_MOUSEDEV=/dev/input/mice
+export SDL_MOUSEDRV=PS2
+if [ ! -c /dev/fb0 ]; then
+    echo "Garry's OS: /dev/fb0 is missing; framebuffer driver did not initialize."
+    echo "The system is alive. Diagnostic shell follows."
+    exec /bin/sh
+fi
+/usr/bin/garrys-desktop
+status=$?
+echo
+echo "Garry's OS desktop stopped (exit code $status)."
+echo "Framebuffer: $(ls -l /dev/fb0 2>&1)"
+echo "SDL driver: $SDL_VIDEODRIVER"
+echo "Diagnostic shell follows; type 'reboot' to restart."
+exec /bin/sh
