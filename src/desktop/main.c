@@ -24,7 +24,7 @@
 static SDL_Window *window;
 static SDL_Renderer *renderer;
 static int running = 1, menu_open = 0, active_window = 0;
-static int mouse_x, mouse_y;
+static int mouse_x, mouse_y;\nstatic int card_x[3], card_y;
 
 static void color(unsigned c) {
     SDL_SetRenderDrawColor(renderer, (c>>16)&255, (c>>8)&255, c&255, 255);
@@ -114,7 +114,7 @@ static void draw_about(void) {
     text(330,292,"A SMALL LINUX DESKTOP",2,C_TEXT);
     text(330,326,"BUILDROOT 2025  /  LINUX 6.12",1,C_MUTED);
     text(330,358,"RETRO PIXEL INTERFACE",1,C_MUTED);
-    text(330,402,"CTRL ALT F2  -  TERMINAL",1,C_CYAN);
+    text(330,402,"F2  -  OPEN TERMINAL",1,C_CYAN);
 }
 static void draw(void) {
     int w,h; SDL_GetRendererOutputSize(renderer,&w,&h);
@@ -178,7 +178,7 @@ static void click(int x,int y,int w,int h) {
 int main(void) {
     if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_EVENTS)!=0) return 1;
     window=SDL_CreateWindow("Garry's OS",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,
-        SW,SH,SDL_WINDOW_RESIZABLE|SDL_WINDOW_ALLOW_HIGHDPI);
+        SW,SH,SDL_WINDOW_FULLSCREEN_DESKTOP|SDL_WINDOW_ALLOW_HIGHDPI);
     if(!window){SDL_Quit();return 2;}
     renderer=SDL_CreateRenderer(window,-1,SDL_RENDERER_ACCELERATED|SDL_RENDERER_PRESENTVSYNC);
     if(!renderer) renderer=SDL_CreateRenderer(window,-1,SDL_RENDERER_SOFTWARE);
