@@ -8,3 +8,4 @@ chmod 1777 "$T/tmp"
 if [ -f "$T/usr/bin/garrys-session" ]; then
     chmod 0755 "$T/usr/bin/garrys-session"
 fi
+# The desktop session is started by BusyBox init on tty1.
