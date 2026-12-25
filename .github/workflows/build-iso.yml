@@ -20,38 +20,38 @@ permissions:
 jobs:
   build:
     name: Build ${{ matrix.arch }}
-    runs-on: ubuntu-24.04
+    # Use native runners for each target. This avoids mixing Ubuntu amd64
+    # package indexes with arm64-only packages and their 404 responses.
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
-        arch: [x86_64, aarch64]
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install host dependencies
+      - name: Install common host dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             build-essential bc bison flex cpio file rsync unzip wget curl \
-            libncurses-dev python3 xorriso grub-pc-bin grub-efi-amd64-bin \
-            mtools device-tree-compiler
+            libncurses-dev python3 xorriso mtools device-tree-compiler
 
-      - name: Fetch ARM64 GRUB modules
+      - name: Install x86_64 GRUB tools
+        if: matrix.arch == 'x86_64'
+        run: |
+          sudo apt-get install -y grub-pc-bin grub-efi-amd64-bin
+
+      - name: Install ARM64 GRUB tools
         if: matrix.arch == 'aarch64'
         run: |
-          set -eux
-          echo "deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports noble main" | sudo tee /etc/apt/sources.list.d/ubuntu-ports-arm64.list
-          sudo dpkg --add-architecture arm64
-          sudo apt-get update
-          cd "$RUNNER_TEMP"
-          apt-get download grub-efi-arm64-bin:arm64
-          mkdir -p "$RUNNER_TEMP/grub-arm64"
-          dpkg-deb -x grub-efi-arm64-bin_*_arm64.deb "$RUNNER_TEMP/grub-arm64"
-          test -d "$RUNNER_TEMP/grub-arm64/usr/lib/grub/arm64-efi"
-          sudo mkdir -p /usr/lib/grub
-          sudo cp -a "$RUNNER_TEMP/grub-arm64/usr/lib/grub/arm64-efi" /usr/lib/grub/
+          sudo apt-get install -y grub-efi-arm64-bin
 
       - name: Download Buildroot
         run: make get-buildroot
