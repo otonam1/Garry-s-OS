@@ -20,8 +20,6 @@ permissions:
 jobs:
   build:
     name: Build ${{ matrix.arch }}
-    # Use native runners for each target. This avoids mixing Ubuntu amd64
-    # package indexes with arm64-only packages and their 404 responses.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     strategy:
@@ -41,7 +39,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential bc bison flex cpio file rsync unzip wget curl \
-            libncurses-dev python3 xorriso mtools device-tree-compiler
+            libncurses-dev libelf-dev python3 xorriso mtools device-tree-compiler
 
       - name: Install x86_64 GRUB tools
         if: matrix.arch == 'x86_64'
@@ -52,6 +50,11 @@ jobs:
         if: matrix.arch == 'aarch64'
         run: |
           sudo apt-get install -y grub-efi-arm64-bin
+
+      - name: Prepare build scripts
+        run: |
+          chmod +x scripts/post-build.sh
+          chmod +x scripts/get-buildroot.sh scripts/make-iso.sh
 
       - name: Download Buildroot
         run: make get-buildroot
