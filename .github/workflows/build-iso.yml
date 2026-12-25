@@ -34,9 +34,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-  build-essential bc bison flex cpio file rsync unzip wget curl \
-  libncurses-dev python3 xorriso grub-pc-bin grub-efi-amd64-bin \
-  mtools device-tree-compiler
+            build-essential bc bison flex cpio file rsync unzip wget curl \
+            libncurses-dev python3 xorriso grub-pc-bin grub-efi-amd64-bin \
+            mtools device-tree-compiler
 
       - name: Fetch ARM64 GRUB modules
         if: matrix.arch == 'aarch64'
